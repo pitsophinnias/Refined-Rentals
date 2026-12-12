@@ -380,7 +380,11 @@ router.get("/notifications", requireAuth, async (req, res) => {
 });
 
 router.post("/notifications", requireAuth, async (req, res) => {
-  if (!await can(req.admin.id, "notifications")) {
+  // Who gets CC'd on every new customer's quote request is a business-settings
+  // decision, not a day-to-day notifications toggle — gate it like the rest
+  // of Settings (ADMIN/MANAGER only), not the broader "notifications" permission
+  // FINANCE and STAFF also hold.
+  if (!await can(req.admin.id, "settings")) {
     return res.status(403).json({ error: "You do not have permission to perform this action." });
   }
   const { email, label } = req.body;
@@ -411,7 +415,7 @@ router.post("/notifications", requireAuth, async (req, res) => {
 });
 
 router.patch("/notifications/:id", requireAuth, async (req, res) => {
-  if (!await can(req.admin.id, "notifications")) {
+  if (!await can(req.admin.id, "settings")) {
     return res.status(403).json({ error: "You do not have permission to perform this action." });
   }
   const { active } = req.body;
@@ -428,7 +432,7 @@ router.patch("/notifications/:id", requireAuth, async (req, res) => {
 });
 
 router.delete("/notifications/:id", requireAuth, async (req, res) => {
-  if (!await can(req.admin.id, "notifications")) {
+  if (!await can(req.admin.id, "settings")) {
     return res.status(403).json({ error: "You do not have permission to perform this action." });
   }
   try {
