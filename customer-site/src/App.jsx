@@ -836,6 +836,14 @@ function Gallery() {
 
 /* ─── Contact ────────────────────────────────────────────────── */
 function Contact({ onQuote }) {
+  const [contactImages, setContactImages] = useState([]);
+
+  useEffect(() => {
+    api.getGallery("contact")
+      .then(data => setContactImages(data.gallery || []))
+      .catch(err => console.error("Contact gallery load error:", err));
+  }, []);
+
   return (
     <section id="contact" style={{ background: C.navy, padding: "clamp(5rem, 9vw, 8rem) clamp(1.25rem, 5vw, 4rem)", position: "relative", overflow: "hidden" }}>
       <div aria-hidden style={{ position: "absolute", left: "-6%", top: "5%", width: "32vw", height: "32vw", maxWidth: 400, maxHeight: 400, borderRadius: "50%", border: "1px solid rgba(33,150,196,0.06)", pointerEvents: "none" }} />
@@ -865,15 +873,19 @@ function Contact({ onQuote }) {
             </div>
           </Reveal>
           <Reveal delay={0.12}>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 12 }}>
-              {[{ src: "/mnt/user-data/outputs/slide_02.jpg", label: "Frame Tent" }, { src: "/mnt/user-data/outputs/slide_00.jpg", label: "VIP Toilet" }].map(img => (
-                <div key={img.label} style={{ position: "relative", paddingBottom: "66%", borderRadius: 2, overflow: "hidden", background: C.navyLight }}>
-                  <div style={{ position: "absolute", inset: 0, background: `linear-gradient(135deg, ${C.navyMid}, ${C.navyLight})` }} />
-                  <div style={{ position: "absolute", inset: 0, background: "linear-gradient(to top, rgba(3,17,46,0.5), transparent)" }} />
-                  <div style={{ position: "absolute", bottom: 10, left: 12, fontSize: 9, letterSpacing: "0.2em", textTransform: "uppercase", color: "#c2cad8", fontFamily: "'DM Sans', system-ui, sans-serif" }}>{img.label}</div>
-                </div>
-              ))}
-            </div>
+            {contactImages.length > 0 && (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 12, marginBottom: 12 }}>
+                {contactImages.map(img => (
+                  <div key={img.id} style={{ position: "relative", paddingBottom: "66%", borderRadius: 2, overflow: "hidden", background: C.navyLight }}>
+                    <img src={`${API_ORIGIN}${img.url}`} alt={img.label || ""} style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }} />
+                    <div style={{ position: "absolute", inset: 0, background: "linear-gradient(to top, rgba(3,17,46,0.5), transparent)" }} />
+                    {img.label && (
+                      <div style={{ position: "absolute", bottom: 10, left: 12, fontSize: 9, letterSpacing: "0.2em", textTransform: "uppercase", color: "#c2cad8", fontFamily: "'DM Sans', system-ui, sans-serif" }}>{img.label}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
             <div style={{ border: "1px solid rgba(33,150,196,0.12)", borderRadius: 2, padding: "1.25rem" }}>
               <p style={{ margin: 0, color: "#c2cad8", fontSize: "0.82rem", lineHeight: 1.7, fontFamily: "'DM Sans', system-ui, sans-serif", fontWeight: 300, fontStyle: "italic" }}>
                 "We don't just drop equipment and leave. Every setup is done properly, and we're available throughout your event if you need us."
