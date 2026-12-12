@@ -370,6 +370,29 @@ router.patch("/:id", requireAuth, async (req, res) => {
     }
   }
 
+  // Workflow order: a status change must follow the real NEW → REVIEW →
+  // QUOTED → CLOSED flow (CLOSED is terminal), not jump arbitrarily. Staying
+  // on the same status is always allowed — that's the "revise quote" flow
+  // re-sending QUOTED while already QUOTED, or any other redundant save —
+  // only an actual transition is checked against the graph below.
+  const STATUS_TRANSITIONS = {
+    NEW:    ["REVIEW"],
+    REVIEW: ["QUOTED", "CLOSED"],
+    QUOTED: ["CLOSED"],
+    CLOSED: [],
+  };
+  if (req.body.status !== undefined) {
+    const { rows: curRows } = await pool.query(
+      "SELECT status FROM quote_requests WHERE id = $1", [req.params.id]
+    );
+    if (curRows.length === 0) return res.status(404).json({ error: "Request not found" });
+    const from = curRows[0].status;
+    const to   = req.body.status;
+    if (from !== to && !(STATUS_TRANSITIONS[from] || []).includes(to)) {
+      return res.status(400).json({ error: `Cannot change status from ${from} to ${to}` });
+    }
+  }
+
   // JSONB payloads (quote_data, reply_channels) are admin-constructed but
   // still capped to prevent an oversized/malformed payload reaching the DB.
   const MAX_JSONB_BYTES = 200_000;
