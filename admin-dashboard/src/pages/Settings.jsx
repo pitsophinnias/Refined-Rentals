@@ -527,7 +527,7 @@ const TABS=[
   {id:"general",label:"General",perm:"settings"},
   {id:"users",label:"Users",perm:"users"},
   {id:"account",label:"My Account",perm:null}, // always available
-  {id:"notifications",label:"Notifications",perm:"notifications"},
+  {id:"notifications",label:"Notifications",perm:"settings"},
   {id:"activity",label:"Activity Log",perm:"activity"},
 ];
 
