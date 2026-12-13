@@ -21,6 +21,7 @@ const { pool }    = require("../db.js");
 const requireAuth = require("../middleware/auth.js");
 const { cleanField } = require("../lib/validate.js");
 const { can }     = require("../lib/roles.js");
+const { publicReadLimiter } = require("../lib/rateLimiters.js");
 
 /* ── Multer config ───────────────────────────────────────────── */
 const UPLOAD_DIR = path.join(__dirname, "..", "uploads", "gallery");
@@ -58,7 +59,7 @@ async function requireGallery(req, res, next) {
 }
 
 /* ── GET /api/gallery — public ───────────────────────────────── */
-router.get("/", async (req, res) => {
+router.get("/", publicReadLimiter, async (req, res) => {
   const { category } = req.query;
   try {
     const { rows } = category
