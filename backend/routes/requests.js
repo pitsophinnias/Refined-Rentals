@@ -17,6 +17,24 @@ const { can } = require("../lib/roles.js");
 const { getMaintenance } = require("../lib/systemSettings.js");
 const { sendNewRequestNotification, sendQuoteToCustomer } = require("../lib/email.js");
 
+// A JSON body field is attacker-controlled and can be any type, not just a
+// string — `value?.trim()` throws on a number/boolean/object/array (optional
+// chaining only guards null/undefined), which is how a malformed public
+// quote submission used to crash the whole process.
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+// Catches a synchronous throw or a rejected promise from an async route
+// handler and hands it to Express's error-handling middleware (see
+// server.js) instead of letting it become an unhandled rejection, which
+// kills the Node process.
+function asyncRoute(fn) {
+  return (req, res, next) => {
+    Promise.resolve(fn(req, res, next)).catch(next);
+  };
+}
+
 /* ── Rate limiting — quote submission (public, unauthenticated) ─ */
 const quoteLimiter = rateLimit({
   windowMs:        60 * 60 * 1000, // 1 hour
@@ -66,7 +84,7 @@ function pick(obj, keys) {
 }
 
 /* ── POST /api/requests — customer submits quote ─────────────── */
-router.post("/", quoteLimiter, async (req, res, next) => {
+router.post("/", quoteLimiter, asyncRoute(async (req, res, next) => {
   // Maintenance mode (System Admin → System Controls) turns new website
   // quote requests away. Manual entries by staff still work.
   try {
@@ -76,7 +94,7 @@ router.post("/", quoteLimiter, async (req, res, next) => {
     console.error("Maintenance check error:", err); // fail open
   }
   return createWebsiteRequest(req, res, next);
-});
+}));
 
 async function createWebsiteRequest(req, res) {
   const {
@@ -87,7 +105,7 @@ async function createWebsiteRequest(req, res) {
   } = req.body;
 
   // Basic input validation
-  if (!name?.trim() || !phone?.trim() || !email?.trim()) {
+  if (!isNonEmptyString(name) || !isNonEmptyString(phone) || !isNonEmptyString(email)) {
     return res.status(400).json({ error: "Name, phone and email are required" });
   }
 

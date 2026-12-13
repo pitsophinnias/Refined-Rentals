@@ -23,6 +23,24 @@ function clientIp(req) {
   return String(req.ip || "");
 }
 
+// A JSON body field is attacker-controlled and can be any type, not just a
+// string — `value?.trim()` throws on a number/boolean/object/array (optional
+// chaining only guards null/undefined), which is how a malformed request
+// used to crash the whole process.
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+// Catches a synchronous throw or a rejected promise from an async route
+// handler and hands it to Express's error-handling middleware (see
+// server.js) instead of letting it become an unhandled rejection, which
+// kills the Node process.
+function asyncRoute(fn) {
+  return (req, res, next) => {
+    Promise.resolve(fn(req, res, next)).catch(next);
+  };
+}
+
 /* For the System Admin's Login Activity page. Never blocks a login. */
 async function recordLogin(req, adminId, email, success) {
   try {
@@ -37,10 +55,10 @@ async function recordLogin(req, adminId, email, success) {
 }
 
 /* ── Login ───────────────────────────────────────────────────── */
-router.post("/login", async (req, res) => {
+router.post("/login", asyncRoute(async (req, res) => {
   const { email, password } = req.body;
 
-  if (!email?.trim() || !password) {
+  if (!isNonEmptyString(email) || typeof password !== "string" || password.length === 0) {
     return res.status(400).json({ error: "Email and password are required" });
   }
 
@@ -91,7 +109,7 @@ router.post("/login", async (req, res) => {
     console.error("Login error:", err);
     res.status(500).json({ error: "Server error" });
   }
-});
+}));
 
 /* ── Logout — ends this session server-side ──────────────────── */
 router.post("/logout", async (req, res) => {
