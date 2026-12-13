@@ -346,108 +346,147 @@ router.get("/:id", requireAuth, async (req, res) => {
   }
 });
 
+// A field counts as "being changed" only if its incoming value actually
+// differs from what's in the DB right now — not merely present in the body.
+// Without this, a client that sends the whole row back (even unchanged
+// fields) would trip a permission check for a field it isn't touching, and
+// would re-trigger quote_data's side effect (emailing the customer) on every
+// unrelated save of an already-quoted request.
+function valuesEqual(a, b) {
+  if (a instanceof Date) a = a.toISOString();
+  if (b instanceof Date) b = b.toISOString();
+  if ((typeof a === "object" && a !== null) || (typeof b === "object" && b !== null)) {
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+  return a === b;
+}
+
 /* ── PATCH /api/requests/:id — update (admin) ───────────────── */
 router.patch("/:id", requireAuth, async (req, res) => {
   if (!isValidId(req.params.id)) {
     return res.status(400).json({ error: "Invalid request ID format" });
   }
 
-  // Role-based permission checks
-  const { status, quote_data, closed_reason, notes } = req.body;
-
-  // Only ADMIN, MANAGER, FINANCE can build/send quotes
-  if (quote_data !== undefined && !await can(req.admin.id, "quote")) {
-    return res.status(403).json({ error: "You do not have permission to perform this action." });
-  }
-  // Only ADMIN, MANAGER, FINANCE can close requests
-  if (closed_reason !== undefined && !await can(req.admin.id, "close")) {
-    return res.status(403).json({ error: "You do not have permission to perform this action." });
-  }
-  // STAFF and above can set REVIEW; FINANCE and VIEWER cannot
-  if (status === "REVIEW" && !await can(req.admin.id, "review")) {
-    return res.status(403).json({ error: "You do not have permission to perform this action." });
-  }
-  // Any other status change (QUOTED, CLOSED, NEW) requires the same access
-  // as building a quote / closing a request — STAFF and VIEWER denied.
-  if (status !== undefined && status !== "REVIEW" && !await can(req.admin.id, "close")) {
-    return res.status(403).json({ error: "You do not have permission to perform this action." });
-  }
-  // Notes — STAFF and above
-  if (notes !== undefined && !await can(req.admin.id, "notes")) {
-    return res.status(403).json({ error: "You do not have permission to perform this action." });
-  }
-
   const allowed   = ["status", "notes", "quote_data", "reply_channels", "quoted_at", "closed_reason", "closed_note"];
   const jsonbCols = ["quote_data", "reply_channels"];
 
-  // Whitelist status values
-  if (req.body.status !== undefined) {
-    const validStatuses = ["NEW", "REVIEW", "QUOTED", "CLOSED"];
-    if (!validStatuses.includes(req.body.status)) {
-      return res.status(400).json({ error: "Invalid status value" });
-    }
-  }
-
-  // JSONB payloads (quote_data, reply_channels) are admin-constructed but
-  // still capped to prevent an oversized/malformed payload reaching the DB.
-  const MAX_JSONB_BYTES = 200_000;
-  for (const key of jsonbCols) {
-    const val = req.body[key];
-    if (val === undefined || val === null) continue;
-    if (Buffer.byteLength(JSON.stringify(val), "utf8") > MAX_JSONB_BYTES) {
-      return res.status(400).json({ error: `${key} payload is too large` });
-    }
-  }
-
-  const updates = [];
-  const values  = [];
-  const textCols = { notes: 5000, closed_note: 2000 };
-
-  for (const key of allowed) {
-    let val = req.body[key];
-    if (val === undefined) continue;
-
-    // Skip null JSONB — leave existing DB value intact
-    if (jsonbCols.includes(key) && val === null) continue;
-
-    if (key in textCols && typeof val === "string") {
-      val = cleanField(val, textCols[key]) ?? "";
-    }
-
-    values.push(
-      typeof val === "object" && val !== null
-        ? JSON.stringify(val)
-        : val
-    );
-    updates.push(`${key} = $${values.length}`);
-  }
-
-  // Auto-set quoted_at when status flips to QUOTED
-  if (req.body.status === "QUOTED" && req.body.quoted_at === undefined) {
-    values.push(new Date().toISOString());
-    updates.push(`quoted_at = $${values.length}`);
-  }
-
-  if (updates.length === 0) {
-    return res.status(400).json({ error: "No valid fields to update" });
-  }
-
-  values.push(req.params.id);
-  const sql = `UPDATE quote_requests SET ${updates.join(", ")} WHERE id = $${values.length} RETURNING *`;
-
   try {
+    const { rows: currentRows } = await pool.query("SELECT * FROM quote_requests WHERE id = $1", [req.params.id]);
+    if (currentRows.length === 0) return res.status(404).json({ error: "Request not found" });
+    const current = currentRows[0];
+
+    // Which allowed fields is this request actually trying to change?
+    // (jsonbCols with an incoming `null` mean "leave existing value intact",
+    // same as before — never treated as a change.)
+    const changing = new Set(
+      allowed.filter(key => {
+        const val = req.body[key];
+        if (val === undefined) return false;
+        if (jsonbCols.includes(key) && val === null) return false;
+        return !valuesEqual(val, current[key]);
+      })
+    );
+
+    // Role-based permission checks — only for fields genuinely changing
+    if (changing.has("quote_data") && !await can(req.admin.id, "quote")) {
+      return res.status(403).json({ error: "You do not have permission to perform this action." });
+    }
+    if (changing.has("closed_reason") && !await can(req.admin.id, "close")) {
+      return res.status(403).json({ error: "You do not have permission to perform this action." });
+    }
+    if (changing.has("status")) {
+      // STAFF and above can set REVIEW; FINANCE and VIEWER cannot
+      if (req.body.status === "REVIEW" && !await can(req.admin.id, "review")) {
+        return res.status(403).json({ error: "You do not have permission to perform this action." });
+      }
+      // Any other status change (QUOTED, CLOSED, NEW) requires the same
+      // access as building a quote / closing a request — STAFF and VIEWER denied.
+      if (req.body.status !== "REVIEW" && !await can(req.admin.id, "close")) {
+        return res.status(403).json({ error: "You do not have permission to perform this action." });
+      }
+    }
+    if (changing.has("notes") && !await can(req.admin.id, "notes")) {
+      return res.status(403).json({ error: "You do not have permission to perform this action." });
+    }
+    // reply_channels/quoted_at are byproducts of sending a quote; closed_note
+    // is a byproduct of closing — gate them like the field they come from.
+    // Previously ungated: any authenticated role, including VIEWER, could
+    // change these three.
+    if ((changing.has("reply_channels") || changing.has("quoted_at")) && !await can(req.admin.id, "quote")) {
+      return res.status(403).json({ error: "You do not have permission to perform this action." });
+    }
+    if (changing.has("closed_note") && !await can(req.admin.id, "close")) {
+      return res.status(403).json({ error: "You do not have permission to perform this action." });
+    }
+
+    // Whitelist status values
+    if (req.body.status !== undefined) {
+      const validStatuses = ["NEW", "REVIEW", "QUOTED", "CLOSED"];
+      if (!validStatuses.includes(req.body.status)) {
+        return res.status(400).json({ error: "Invalid status value" });
+      }
+    }
+
+    // JSONB payloads (quote_data, reply_channels) are admin-constructed but
+    // still capped to prevent an oversized/malformed payload reaching the DB.
+    const MAX_JSONB_BYTES = 200_000;
+    for (const key of jsonbCols) {
+      const val = req.body[key];
+      if (val === undefined || val === null) continue;
+      if (Buffer.byteLength(JSON.stringify(val), "utf8") > MAX_JSONB_BYTES) {
+        return res.status(400).json({ error: `${key} payload is too large` });
+      }
+    }
+
+    const updates = [];
+    const values  = [];
+    const textCols = { notes: 5000, closed_note: 2000 };
+
+    for (const key of allowed) {
+      if (!changing.has(key)) continue;
+      let val = req.body[key];
+
+      if (key in textCols && typeof val === "string") {
+        val = cleanField(val, textCols[key]) ?? "";
+      }
+
+      values.push(
+        typeof val === "object" && val !== null
+          ? JSON.stringify(val)
+          : val
+      );
+      updates.push(`${key} = $${values.length}`);
+    }
+
+    // Auto-set quoted_at when status genuinely transitions to QUOTED
+    if (changing.has("status") && req.body.status === "QUOTED" && req.body.quoted_at === undefined) {
+      values.push(new Date().toISOString());
+      updates.push(`quoted_at = $${values.length}`);
+    }
+
+    if (updates.length === 0) {
+      // Nothing actually changed — not an error (e.g. a redundant save),
+      // unless the body had no recognised field at all.
+      if (!allowed.some(key => req.body[key] !== undefined)) {
+        return res.status(400).json({ error: "No valid fields to update" });
+      }
+      return res.json({ request: current });
+    }
+
+    values.push(req.params.id);
+    const sql = `UPDATE quote_requests SET ${updates.join(", ")} WHERE id = $${values.length} RETURNING *`;
+
     const { rows } = await pool.query(sql, values);
-    if (rows.length === 0) return res.status(404).json({ error: "Request not found" });
 
     // Audit log for status changes
-    if (req.body.status) {
+    if (changing.has("status")) {
       await logAction(
         req.admin.id, req.admin.email,
         `STATUS_${req.body.status}`,
         req.params.id,
         `Status changed to ${req.body.status}`
       );
-    } else if (req.body.quote_data) {
+    } else if (changing.has("quote_data")) {
       await logAction(
         req.admin.id, req.admin.email,
         "QUOTE_SENT",
@@ -457,7 +496,7 @@ router.patch("/:id", requireAuth, async (req, res) => {
     }
 
     // Fire-and-forget — never let email sending delay or break the response.
-    if (req.body.quote_data) {
+    if (changing.has("quote_data")) {
       sendQuoteToCustomer(rows[0], req.body.quote_data).catch(err => console.error("Quote email error:", err.message));
     }
 

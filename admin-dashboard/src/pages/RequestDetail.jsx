@@ -210,7 +210,15 @@ export default function RequestDetail({ request, onBack, onUpdate, onDelete }) {
 
   if (!request) return null;
 
-  const handleStatusChange = (s) => onUpdate({ ...request, status: s });
+  // Each call below sends only the field(s) this action actually changes
+  // (plus id) — never the whole request row. Sending the full row meant an
+  // unrelated save (e.g. just notes) always carried along quote_data/
+  // closed_reason/etc. at their existing value, which the backend then
+  // treated as "being changed": a STAFF or FINANCE save got 403'd on a
+  // permission for a field it wasn't actually touching, and a save after a
+  // request was already quoted silently re-sent the quote_data to the
+  // backend, re-triggering the "email the customer their quote" side effect.
+  const handleStatusChange = (s) => onUpdate({ id: request.id, status: s });
 
   /* Called when admin opens the quote builder modal */
   const handleOpenModal = () => {
@@ -220,7 +228,7 @@ export default function RequestDetail({ request, onBack, onUpdate, onDelete }) {
 
   /* Called from ReplyModal — only used for QUOTED transition */
   const handleStatusFromModal = (s) => {
-    if (s === "QUOTED") onUpdate({ ...request, status: s });
+    if (s === "QUOTED") onUpdate({ id: request.id, status: s });
   };
 
   /* Called when quote is fully sent */
@@ -235,13 +243,13 @@ export default function RequestDetail({ request, onBack, onUpdate, onDelete }) {
       (quoteData.note ? `\n\nNote: ${quoteData.note}` : "");
 
     onUpdate({
-      ...request,
-      status:       "QUOTED",
-      quoted_at:    new Date().toISOString(),
-      quote_data:   quoteData,
+      id:            request.id,
+      status:        "QUOTED",
+      quoted_at:     new Date().toISOString(),
+      quote_data:    quoteData,
       quote_pdf_url: pdfUrl,
-      reply_text:   summary,
-      replied_at:   new Date().toISOString(),
+      reply_text:    summary,
+      replied_at:    new Date().toISOString(),
     });
   };
 
@@ -249,11 +257,11 @@ export default function RequestDetail({ request, onBack, onUpdate, onDelete }) {
   const handleClose = (reason, note) => {
     setShowClose(false);
     setShowExpiredPrompt(false);
-    onUpdate({ ...request, status: "CLOSED", closed_reason: reason, closed_note: note || "" });
+    onUpdate({ id: request.id, status: "CLOSED", closed_reason: reason, closed_note: note || "" });
   };
 
   const saveNotes = () => {
-    onUpdate({ ...request, notes });
+    onUpdate({ id: request.id, notes });
     setNotesSaved(true);
     setTimeout(() => setNotesSaved(false), 2000);
   };

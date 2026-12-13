@@ -247,20 +247,16 @@ function Shell() {
     return () => clearInterval(iv);
   }, [authed, role, mustChange]);
 
+  // `updated` carries only the fields this action actually changed (plus id) —
+  // never the whole request row, so an unrelated save can't smuggle in a
+  // field a role has no permission for, or re-trigger a quote_data side effect.
   const updateRequest = async (updated) => {
-    // Optimistic update
-    setRequests(prev => prev.map(r => r.id === updated.id ? updated : r));
+    const { id, ...fields } = updated;
+    // Optimistic update — merge, don't replace, since `fields` is a partial
+    setRequests(prev => prev.map(r => r.id === id ? { ...r, ...fields } : r));
     try {
-      const data = await requestsApi.update(updated.id, {
-        status:         updated.status,
-        notes:          updated.notes,
-        quote_data:     updated.quote_data,
-        reply_channels: updated.reply_channels,
-        quoted_at:      updated.quoted_at,
-        closed_reason:  updated.closed_reason,
-        closed_note:    updated.closed_note,
-      });
-      // Sync with server response
+      const data = await requestsApi.update(id, fields);
+      // Sync with server response (full row)
       setRequests(prev => prev.map(r => r.id === data.request.id ? data.request : r));
     } catch (err) {
       console.error("Update request failed:", err);
