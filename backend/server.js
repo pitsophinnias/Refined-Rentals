@@ -9,11 +9,13 @@ const express      = require("express");
 const cors         = require("cors");
 const helmet       = require("helmet");
 const rateLimit    = require("express-rate-limit");
+const jwt          = require("jsonwebtoken");
 const cookieParser = require("cookie-parser");
 const path         = require("path");
 const { pool, initDB, initSettingsDB } = require("./db.js");
 const { requestErrorContext, enableErrorLog } = require("./lib/errorLog.js");
 const { originWatch } = require("./lib/originWatch.js");
+const { publicReadLimiter } = require("./lib/rateLimiters.js");
 
 const app     = express();
 // Behind Nginx on the VPS: trust the proxy so req.ip and the rate limiters see the real client IP
@@ -68,13 +70,52 @@ app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 app.use(cookieParser());
 
 /* ── Rate limiting — global ───────────────────────────────────── */
+// A handful of public GET endpoints (the homepage gallery, the active
+// announcement, the health check) get their own higher, dedicated limiter
+// below instead of sharing the visitor budget — skipped here so they aren't
+// also counted against it.
+const PUBLIC_READ_ROUTES = [
+  { method: "GET", path: "/api/gallery" },
+  { method: "GET", path: "/api/announcements/active" },
+  { method: "GET", path: "/api/health" },
+];
+const isPublicReadRoute = (req) =>
+  PUBLIC_READ_ROUTES.some(r => r.method === req.method && r.path === req.path);
+
+// A request carrying a token that actually verifies is a signed-in admin —
+// the dashboard's own 15s background poll (and everything else it does)
+// shouldn't compete with visitor traffic for the same per-IP budget,
+// especially since many visitors on the same mobile network share one IP.
+// This only changes which bucket a request's *count* lands in: it does not
+// skip, weaken or replace requireAuth/roles/lockouts, which still run as
+// normal further down the chain for any route that needs them. A missing or
+// invalid token simply falls back to today's exact IP-based behavior.
+function rateLimitIdentity(req) {
+  // express-rate-limit calls keyGenerator and max separately for the same
+  // request — cache so the token is only verified once each.
+  if (req._rateLimitIdentity) return req._rateLimitIdentity;
+  let identity = req.ip;
+  const header = req.headers.authorization;
+  if (header?.startsWith("Bearer ")) {
+    try {
+      const payload = jwt.verify(header.slice(7), process.env.JWT_SECRET);
+      if (payload?.id) identity = `admin:${payload.id}`;
+    } catch { /* missing/expired/invalid — fall back to IP */ }
+  }
+  return (req._rateLimitIdentity = identity);
+}
+
 const globalLimiter = rateLimit({
   windowMs:        15 * 60 * 1000, // 15 minutes
-  max:             100,             // 100 requests per window per IP
+  // Signed-in admins get a much higher ceiling than anonymous visitors —
+  // one dashboard session polling every 15s is otherwise most of a visitor's
+  // entire 100-request budget on its own.
+  max:             (req) => (rateLimitIdentity(req).startsWith("admin:") ? 1000 : 100),
+  keyGenerator:    rateLimitIdentity,
   standardHeaders: true,
   legacyHeaders:   false,
   message:         { error: "Too many requests, please try again later." },
-  skip: (req) => req.path === "/api/auth/me" || req.path === "/api/health" || req.path === "/api/status",
+  skip: (req) => req.path === "/api/auth/me" || req.path === "/api/status" || isPublicReadRoute(req),
 });
 app.use(globalLimiter);
 
@@ -114,7 +155,7 @@ app.use("/api/settings",      require("./routes/settings.js"));
 app.use("/api/system",        require("./routes/system.js"));
 
 /* ── Health check ─────────────────────────────────────────────── */
-app.get("/api/health", (req, res) => {
+app.get("/api/health", publicReadLimiter, (req, res) => {
   res.json({ status: "ok", timestamp: new Date().toISOString() });
 });
 

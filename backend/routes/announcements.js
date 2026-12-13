@@ -18,6 +18,7 @@ const { pool }    = require("../db.js");
 const requireAuth = require("../middleware/auth.js");
 const { cleanField, isValidDate } = require("../lib/validate.js");
 const { can } = require("../lib/roles.js");
+const { publicReadLimiter } = require("../lib/rateLimiters.js");
 
 /* ── Image uploads ────────────────────────────────────────────
  * Images used to be sent as base64 inside the JSON body and stored in
@@ -68,7 +69,7 @@ router.post("/upload", requireAuth, async (req, res) => {
 
 /* ── GET /api/announcements/active — public ─────────────────── */
 // Must be defined before /:id to avoid "active" being treated as an id
-router.get("/active", async (req, res) => {
+router.get("/active", publicReadLimiter, async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT * FROM announcements
