@@ -370,6 +370,19 @@ router.patch("/:id", requireAuth, async (req, res) => {
   const allowed   = ["status", "notes", "quote_data", "reply_channels", "quoted_at", "closed_reason", "closed_note"];
   const jsonbCols = ["quote_data", "reply_channels"];
 
+  // Workflow order: a status change must follow the real NEW → REVIEW →
+  // QUOTED → CLOSED flow (CLOSED is terminal), not jump arbitrarily. Staying
+  // on the same status is always allowed — that's the "revise quote" flow
+  // re-sending QUOTED while already QUOTED, or any other redundant save —
+  // only an actual transition (checked below, once we know the current
+  // status) is checked against this graph.
+  const STATUS_TRANSITIONS = {
+    NEW:    ["REVIEW"],
+    REVIEW: ["QUOTED", "CLOSED"],
+    QUOTED: ["CLOSED"],
+    CLOSED: [],
+  };
+
   try {
     const { rows: currentRows } = await pool.query("SELECT * FROM quote_requests WHERE id = $1", [req.params.id]);
     if (currentRows.length === 0) return res.status(404).json({ error: "Request not found" });
@@ -424,6 +437,17 @@ router.patch("/:id", requireAuth, async (req, res) => {
       const validStatuses = ["NEW", "REVIEW", "QUOTED", "CLOSED"];
       if (!validStatuses.includes(req.body.status)) {
         return res.status(400).json({ error: "Invalid status value" });
+      }
+    }
+
+    // Workflow order — only checked when status is genuinely changing;
+    // same-state "changes" (e.g. the revise-quote flow) are already excluded
+    // from `changing` by valuesEqual above.
+    if (changing.has("status")) {
+      const from = current.status;
+      const to   = req.body.status;
+      if (!(STATUS_TRANSITIONS[from] || []).includes(to)) {
+        return res.status(400).json({ error: `Cannot change status from ${from} to ${to}` });
       }
     }
 
